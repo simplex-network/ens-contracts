@@ -79,7 +79,7 @@ const buyer = buyerClient.account
 const TLD = 'simplex'
 const TLD_NODE = namehash(TLD)
 const node = (label: string) => namehash(`${label}.${TLD}`)
-const ALLOWANCE = 100000n * 10n ** 18n // $100,000
+const CREDITS = 2000n
 const APRIORI_COUNT = 3000
 const APRIORI_BATCH = 150
 const aPriori = Array.from(
@@ -312,15 +312,22 @@ describe('launch lifecycle', () => {
       )
     })
 
-    it('sets the beneficiary in the wiring, while it is still unset', async () => {
+    it('sets the beneficiary and the guardian in the wiring, while they are still unset', async () => {
       await controller.write.setBeneficiary([guardian.address])
+      await controller.write.setGuardian([guardian.address])
       expect((await controller.read.beneficiary()).toLowerCase()).toBe(
         guardian.address.toLowerCase(),
       )
-      // the owner has spent its one chance
+      expect((await controller.read.guardian()).toLowerCase()).toBe(
+        guardian.address.toLowerCase(),
+      )
+      // the owner has spent its one chance at each
       await expect(
         controller.write.setBeneficiary([bob.address], { account: deployKey }),
       ).toBeRevertedWithCustomError('NotBeneficiary')
+      await expect(
+        controller.write.setGuardian([bob.address], { account: deployKey }),
+      ).toBeRevertedWithCustomError('NotGuardian')
     })
   })
 
@@ -398,6 +405,9 @@ describe('launch lifecycle', () => {
       expect(await controller.read.ens()).toBe(getAddress(ens.address))
       expect(await controller.read.tldNode()).toBe(TLD_NODE)
       expect(await controller.read.beneficiary()).toBe(
+        getAddress(guardian.address),
+      )
+      expect(await controller.read.guardian()).toBe(
         getAddress(guardian.address),
       )
       expect(await subnameRegistrar.read.ens()).toBe(getAddress(ens.address))
@@ -545,7 +555,7 @@ describe('launch lifecycle', () => {
           await signRegistration(connection, sponsor, reg),
           { account: deployKey },
         ),
-      ).toBeRevertedWithCustomError('InsufficientAllowance')
+      ).toBeRevertedWithCustomError('InsufficientCredits')
     })
 
     it('the second run reads the handover back', async () => {
@@ -556,6 +566,9 @@ describe('launch lifecycle', () => {
       expect(await controller.read.owner()).toBe(adminAddress)
       expect(await controller.read.pendingOwner()).toBe(zeroAddress)
       expect(await controller.read.beneficiary()).toBe(
+        getAddress(guardian.address),
+      )
+      expect(await controller.read.guardian()).toBe(
         getAddress(guardian.address),
       )
       expect(await baseRegistrar.read.owner()).toBe(adminAddress)
@@ -573,19 +586,19 @@ describe('launch lifecycle', () => {
       expect(await root.read.locked([labelhash(TLD)])).toBe(false)
     })
 
-    it('grants a $100,000 allowance, and only the guardian can', async () => {
+    it('grants 2,000 name-years of credits, and only the guardian can', async () => {
       await expect(
-        sponsor.write.setRegistrarAllowance([registrar.address, ALLOWANCE], {
+        sponsor.write.setRegistrarCredits([registrar.address, CREDITS], {
           account: admin,
         }),
-      ).toBeRevertedWithCustomError('NotBeneficiary')
+      ).toBeRevertedWithCustomError('NotGuardian')
 
-      await sponsor.write.setRegistrarAllowance(
-        [registrar.address, ALLOWANCE],
+      await sponsor.write.setRegistrarCredits(
+        [registrar.address, CREDITS],
         { account: guardian },
       )
-      expect(await sponsor.read.registrarAllowance([registrar.address])).toBe(
-        ALLOWANCE,
+      expect(await sponsor.read.registrarCredits([registrar.address])).toBe(
+        CREDITS,
       )
     })
   })
@@ -606,7 +619,7 @@ describe('launch lifecycle', () => {
     })
 
     it('the registrar registers names for users who hold no ETH', async () => {
-      const before = await sponsor.read.registrarAllowance([
+      const before = await sponsor.read.registrarCredits([
         registrar.address,
       ])
       for (const [label, owner] of [
@@ -626,8 +639,8 @@ describe('launch lifecycle', () => {
         ).toBe(owner.toLowerCase())
       }
       const spent =
-        before - (await sponsor.read.registrarAllowance([registrar.address]))
-      expect(spent).toBe(3n * yearPriceUSD(6, 2n))
+        before - (await sponsor.read.registrarCredits([registrar.address]))
+      expect(spent).toBe(3n * 2n)
     })
 
     it('writes the buyer records at registration, for free', async () => {
@@ -743,7 +756,7 @@ describe('launch lifecycle', () => {
     it('renews on her behalf', async () => {
       const tokenId = BigInt(labelhash(OWNED))
       const before = await baseRegistrar.read.nameExpires([tokenId])
-      const allowanceBefore = await sponsor.read.registrarAllowance([
+      const creditsBefore = await sponsor.read.registrarCredits([
         registrar.address,
       ])
       await passDisputePeriod(connection)
@@ -762,10 +775,9 @@ describe('launch lifecycle', () => {
       })
       expect(await baseRegistrar.read.nameExpires([tokenId])).toBe(before + YEAR)
       expect(
-        allowanceBefore -
-          (await sponsor.read.registrarAllowance([registrar.address])),
-      ).toBe(yearPriceUSD(6))
-      // renewal grants credits too
+        creditsBefore -
+          (await sponsor.read.registrarCredits([registrar.address])),
+      ).toBe(1n)
     })
 
     it('relays the registry approval and a subname, then a record on it', async () => {
@@ -1243,14 +1255,14 @@ describe('launch lifecycle', () => {
     })
 
     it('the guardian keeps funding and defunding', async () => {
-      await sponsor.write.setRegistrarAllowance([registrar.address, 0n], {
+      await sponsor.write.setRegistrarCredits([registrar.address, 0n], {
         account: guardian,
       })
-      expect(await sponsor.read.registrarAllowance([registrar.address])).toBe(
+      expect(await sponsor.read.registrarCredits([registrar.address])).toBe(
         0n,
       )
-      await sponsor.write.setRegistrarAllowance(
-        [registrar.address, ALLOWANCE],
+      await sponsor.write.setRegistrarCredits(
+        [registrar.address, CREDITS],
         { account: guardian },
       )
     })

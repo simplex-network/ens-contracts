@@ -238,8 +238,10 @@ export async function storageLayout(
  * resolver's wrapper slot, the controller proxy as both trusted controller and
  * credit granter, and no reverse registrar.
  *
- * `owner` owns the controller and the eight `ProxyAdmin`s. `beneficiary` is the
- * guardian key. `registrar` stands in for the names service hot wallet and
+ * `owner` owns the controller and the eight `ProxyAdmin`s. `beneficiary`
+ * receives `withdraw()`, and `guardian`, the beneficiary unless given, is the
+ * guardian key; `null` leaves it unset, as an upgrade from the deployed
+ * controller does. `registrar` stands in for the names service hot wallet and
  * starts with no credits.
  */
 export async function deployNamesV2(
@@ -247,6 +249,7 @@ export async function deployNamesV2(
   accounts: {
     owner: `0x${string}`
     beneficiary: `0x${string}`
+    guardian?: `0x${string}` | null
   },
 ) {
   const viem = connection.viem
@@ -328,6 +331,10 @@ export async function deployNamesV2(
   await controller.write.setBeneficiary([accounts.beneficiary], {
     account: accounts.owner,
   })
+  if (accounts.guardian !== null)
+    await controller.write.setGuardian([accounts.guardian ?? accounts.beneficiary], {
+      account: accounts.owner,
+    })
 
   const { contract: sponsor } = await deployBehindProxy(
     connection,
@@ -795,8 +802,8 @@ export async function signGeneralTermsForRenewal(
   return [tokenId, expires, duration, GENERAL_TERMS, holder, nonce, FAR_FUTURE, sig]
 }
 
-/** Enough allowance that a test never has to think about it: $1000. */
-export const AMPLE_ALLOWANCE = 1000n * 10n ** 18n
+/** Enough credits that a test never has to think about them: 100 name-years. */
+export const AMPLE_CREDITS = 100n
 
 /** SimplexNamePolicy.Reason. Append-only on chain: these numbers are storage. */
 export const Reason = {

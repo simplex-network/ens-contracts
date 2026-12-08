@@ -308,7 +308,7 @@ describe('SimplexController', () => {
         namePolicy.write.addReservedNames([['simplex'], TRADEMARK], {
           account: registrantAccount,
         }),
-      ).toBeRevertedWithCustomError('NotOwnerOrBeneficiary')
+      ).toBeRevertedWithCustomError('NotOwnerOrGuardian')
     })
 
     it('reserves and unreserves many names in a single transaction', async () => {
