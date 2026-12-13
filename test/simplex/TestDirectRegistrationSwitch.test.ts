@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   acceptGeneralTermsForRenewal,
-  AMPLE_ALLOWANCE,
+  AMPLE_CREDITS,
   commitUnderGeneralTerms,
   deployNamesV2,
   MIN_REGISTRATION,
@@ -32,7 +32,7 @@ async function fixture() {
     owner: owner.address,
     beneficiary: guardian.address,
   })
-  await f.sponsor.write.setRegistrarAllowance([registrar.address, AMPLE_ALLOWANCE], {
+  await f.sponsor.write.setRegistrarCredits([registrar.address, AMPLE_CREDITS], {
     account: guardian,
   })
   return f
@@ -132,7 +132,7 @@ describe('direct registration switch', () => {
     const { controller } = await load()
     await expect(
       controller.write.setDirectRegistrationOpen([true], { account: alice }),
-    ).toBeRevertedWithCustomError('NotOwnerOrBeneficiary')
+    ).toBeRevertedWithCustomError('NotOwnerOrGuardian')
   })
 
   it('emits DirectRegistrationOpenChanged, and publicSalesOpen reads the same switch', async () => {

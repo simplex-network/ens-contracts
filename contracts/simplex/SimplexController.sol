@@ -122,7 +122,9 @@ contract SimplexController is
     error NftGateCanOnlyBeDisabled();
     error ZeroAddress();
     error NotBeneficiary();
-    error NotOwnerOrBeneficiary();
+    error NotGuardian();
+    error NotOwnerOrGuardian();
+    error NotOwnerGuardianOrBeneficiary();
     error PublicSalesClosed();
     error OwnerMustBeCaller();
     error NotSponsor();
@@ -150,6 +152,7 @@ contract SimplexController is
     event NftGateDisabled();
     event PriceOracleChanged(IPriceOracleUSD indexed newOracle);
     event BeneficiaryChanged(address indexed beneficiary);
+    event GuardianChanged(address indexed guardian);
     event SponsorChanged(address indexed sponsor);
     event DefaultResolverChanged(address indexed resolver);
     event NamePolicyChanged(address indexed namePolicy);
@@ -166,9 +169,9 @@ contract SimplexController is
     /// @dev Restrictive actions are held by the owner and the guardian both, so
     ///      they can be taken immediately rather than waiting on the owner's
     ///      timelock. See docs/plans/names-v2-launch-to-freeze-plan.md.
-    modifier onlyOwnerOrBeneficiary() {
-        if (msg.sender != owner() && msg.sender != beneficiary)
-            revert NotOwnerOrBeneficiary();
+    modifier onlyOwnerOrGuardian() {
+        if (msg.sender != owner() && msg.sender != guardian)
+            revert NotOwnerOrGuardian();
         _;
     }
 
@@ -233,8 +236,8 @@ contract SimplexController is
 
     // --- names v2: governance ---
 
-    /// @notice Set the guardian key. Callable by the owner while unset, and by the
-    ///         beneficiary itself afterwards, so the owner cannot take it back.
+    /// @notice Set the payee of `withdraw`. Callable by the owner while unset, and by
+    ///         the beneficiary itself afterwards, so the owner cannot take it back.
     function setBeneficiary(address newBeneficiary) external {
         if (newBeneficiary == address(0)) revert ZeroAddress();
         if (beneficiary == address(0)) {
@@ -246,8 +249,21 @@ contract SimplexController is
         emit BeneficiaryChanged(newBeneficiary);
     }
 
+    /// @notice Set the guardian key. Callable by the owner while unset, and by the
+    ///         guardian itself afterwards, so the owner cannot take it back.
+    function setGuardian(address newGuardian) external {
+        if (newGuardian == address(0)) revert ZeroAddress();
+        if (guardian == address(0)) {
+            if (msg.sender != owner()) revert NotGuardian();
+        } else if (msg.sender != guardian) {
+            revert NotGuardian();
+        }
+        guardian = newGuardian;
+        emit GuardianChanged(newGuardian);
+    }
+
     /// @notice The contract allowed to call `registerSponsored` and
-    ///         `renewSponsored`: it stores the registrar allowances and verifies
+    ///         `renewSponsored`: it stores the registrar credits and verifies
     ///         the owner's signature.
     function setSponsor(address newSponsor) external onlyOwner {
         sponsor = newSponsor;
@@ -276,7 +292,7 @@ contract SimplexController is
     /// @notice Open or close the payable registration path, so it is also the
     ///         pause switch. Held by the guardian as well as the
     ///         owner because an exploit in the payable path accrues harm per block.
-    function setDirectRegistrationOpen(bool open) external onlyOwnerOrBeneficiary {
+    function setDirectRegistrationOpen(bool open) external onlyOwnerOrGuardian {
         publicSalesOpen = open;
         emit DirectRegistrationOpenChanged(open);
     }
@@ -464,7 +480,7 @@ contract SimplexController is
         // this path, so the wei figure would be a quote rather than a payment —
         // and reading it would couple the sponsored flow to the ETH/USD feed,
         // which is the one dependency this path exists without. What was
-        // actually consumed is in the sponsor's `RegistrarAllowanceSpent`, in attoUSD.
+        // actually consumed is in the sponsor's `RegistrarCreditsSpent`, in name-years.
         _registerCore(registration, labelhash, IPriceOracle.Price(0, 0), disputeDays * 1 days);
     }
 
@@ -615,7 +631,7 @@ contract SimplexController is
         emit NameRenewed(label, labelhash, cost, expires, referrer);
     }
 
-    function unregister(string calldata label, uint256 until) external onlyOwnerOrBeneficiary {
+    function unregister(string calldata label, uint256 until) external onlyOwnerOrGuardian {
         bytes32 labelhash = keccak256(bytes(label));
         bytes32 node = keccak256(abi.encodePacked(tldNode, labelhash));
         _retireStaleRecords(node);
@@ -625,8 +641,10 @@ contract SimplexController is
     }
 
     /// @notice Pays the beneficiary, never `owner()`, so revenue is independent of
-    ///         the admin key. Permissionless to call.
+    ///         the admin key. Callable by the owner, the guardian and the beneficiary.
     function withdraw() public nonReentrant {
+        if (msg.sender != owner() && msg.sender != guardian && msg.sender != beneficiary)
+            revert NotOwnerGuardianOrBeneficiary();
         address payee = beneficiary;
         if (payee == address(0)) revert ZeroAddress();
         (bool ok, ) = payable(payee).call{value: address(this).balance}("");
@@ -672,7 +690,7 @@ contract SimplexController is
     // 49 -> 48 when `_reentrancyStatus` was added (reentrancy guard).
     uint256 private _reentrancyStatus;
 
-    /// @dev Guardian key: the registrar allowance (on the sponsor), the direct registration switch, and `withdraw`'s payee.
+    /// @dev `withdraw`'s payee.
     address public beneficiary;
     address public sponsor;
     /// @dev The resolver `registerReserved` points a brand's name at.
@@ -688,6 +706,10 @@ contract SimplexController is
     ///      still pointing at the old one.
     mapping(address => bool) public wasDefaultResolver;
     address public namePolicy;
+    /// @dev Guardian key: the registrar credits (on the sponsor), the direct registration
+    ///      switch, reservations, community names and the end of a registration in its
+    ///      dispute period.
+    address public guardian;
 
-    uint256[43] private __gap;
+    uint256[42] private __gap;
 }

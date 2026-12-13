@@ -308,7 +308,7 @@ describe('SimplexController', () => {
         namePolicy.write.addReservedNames([['simplex'], TRADEMARK], {
           account: registrantAccount,
         }),
-      ).toBeRevertedWithCustomError('NotOwnerOrBeneficiary')
+      ).toBeRevertedWithCustomError('NotOwnerOrGuardian')
     })
 
     it('reserves and unreserves many names in a single transaction', async () => {
@@ -664,14 +664,13 @@ describe('SimplexController', () => {
         account: ownerAccount,
       })
 
-      // Seed the controller with some balance; anyone may trigger withdraw.
       await testClient.setBalance({
         address: gasHogOwnedController.address,
         value: 1_000_000_000_000_000_000n,
       })
 
       await gasHogOwnedController.write.withdraw([], {
-        account: registrantAccount,
+        account: ownerAccount,
       })
 
       expect(await gasHog.read.lastReceived()).toBeGreaterThan(0n)
@@ -1568,7 +1567,7 @@ describe('SimplexController', () => {
         value: 1_000_000_000_000_000_000n,
       })
       await expect(
-        controller.write.withdraw({ account: registrantAccount }),
+        controller.write.withdraw({ account: ownerAccount }),
       ).toBeRevertedWithCustomError('TransferFailed')
     })
 
