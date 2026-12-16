@@ -1,5 +1,5 @@
 import hre from 'hardhat'
-import { concat, getAddress, keccak256, numberToHex, pad } from 'viem'
+import { encodeAbiParameters, getAddress, keccak256, labelhash } from 'viem'
 import { describe, expect, it } from 'vitest'
 
 import {
@@ -36,40 +36,24 @@ const SUBNAMES = [
   [`support.${TEAM}`, alice],
   ...SEVEN.map((label) => [`${label}.${CREDITED}`, bob] as const),
 ] as const
+const PENDING = registration('pendingname', alice.address)
 const PRICE = 2n * YEAR_PRICE_USD
 const ALLOWANCE = 1000n * 10n ** 18n
 const BATCH = ['subnameRegistrar', 'controller', 'sponsor'] as const
 type Upgraded = (typeof BATCH)[number]
 type Stack = Awaited<ReturnType<typeof deployNamesV2>>
 
-const layouts = {
-  SimplexController: await storageLayout(hre.artifacts, 'SimplexController'),
-  SimplexSponsor: await storageLayout(hre.artifacts, 'SimplexSponsor'),
-}
-
-function slotOf(contractName: keyof typeof layouts, label: string) {
-  const { slot } = layouts[contractName].find(
-    (variable) => variable.label === label,
-  )!
-  return numberToHex(slot, { size: 32 })
-}
-
-async function word(address: `0x${string}`, slot: `0x${string}`) {
-  return BigInt((await publicClient.getStorageAt({ address, slot }))!)
-}
-
-const controllerWord = (controller: `0x${string}`, label: string) =>
-  word(controller, slotOf('SimplexController', label))
-
-const registrarAllowance = (sponsor: `0x${string}`) =>
-  word(
-    sponsor,
-    keccak256(
-      concat([
-        pad(registrar.address),
-        slotOf('SimplexSponsor', 'registrarAllowance'),
-      ]),
-    ),
+const registrarAllowance = async (sponsor: `0x${string}`) =>
+  BigInt(
+    (await publicClient.getStorageAt({
+      address: sponsor,
+      slot: keccak256(
+        encodeAbiParameters(
+          [{ type: 'address' }, { type: 'uint256' }],
+          [registrar.address, 0n],
+        ),
+      ),
+    }))!,
   )
 
 const balanceOf = (address: `0x${string}`) =>
@@ -150,6 +134,12 @@ async function fixture() {
     account: alice,
   })
   await controller.write.register([paid], { account: alice, value: PRICE })
+  const { blockNumber } = await publicClient.getTransactionReceipt({
+    hash: await commitUnderGeneralTerms(connection, controller, PENDING, {
+      account: alice,
+    }),
+  })
+  const committedAt = (await publicClient.getBlock({ blockNumber })).timestamp
   await sponsor.write.setRegistrarAllowance([registrar.address, ALLOWANCE], {
     account: guardian,
   })
@@ -199,7 +189,7 @@ async function fixture() {
     { account: registrar },
   )
 
-  return { ...f, candidates, v2_2, deployed }
+  return { ...f, candidates, v2_2, deployed, committedAt }
 }
 const load = () => connection.networkHelpers.loadFixture(fixture)
 type Fixture = Awaited<ReturnType<typeof fixture>>
@@ -234,12 +224,6 @@ async function storedState(f: Fixture) {
       ),
     },
     controller: {
-      _initialized: await controllerWord(controller.address, '_initialized'),
-      base: await controllerWord(controller.address, 'base'),
-      _reentrancyStatus: await controllerWord(
-        controller.address,
-        '_reentrancyStatus',
-      ),
       owner: await controller.read.owner(),
       pendingOwner: await controller.read.pendingOwner(),
       beneficiary: await controller.read.beneficiary(),
@@ -259,6 +243,9 @@ async function storedState(f: Fixture) {
       tldSuffix: await controller.read.tldSuffix(),
       smpxNft: await controller.read.smpxNft(),
       nftGateEnabled: await controller.read.nftGateEnabled(),
+      commitments: await controller.read.commitments([
+        await controller.read.makeCommitment([PENDING]),
+      ]),
       balance: await balanceOf(controller.address),
     },
     sponsor: {
@@ -269,7 +256,24 @@ async function storedState(f: Fixture) {
 }
 
 describe('the upgrade batch from simplex-mainnet-v2.2', () => {
-  it('every stored value is unchanged after the upgrade of the subname registrar, then of the controller, then of the sponsor', async () => {
+  it('the storage layout of each v2.2 copy is the start of the layout of its candidate', async () => {
+    const variables = async (contractName: string) =>
+      (await storageLayout(hre.artifacts, contractName)).map(
+        ({ contract, ...variable }) => variable,
+      )
+    for (const name of [
+      'SubnameRegistrar',
+      'SimplexController',
+      'SimplexSponsor',
+    ]) {
+      const deployed = await variables(`${name}V2_2`)
+      expect((await variables(name)).slice(0, deployed.length), name).toEqual(
+        deployed,
+      )
+    }
+  })
+
+  it('after the upgrade of the subname registrar, then of the controller, then of the sponsor, each implementation slot holds its intended implementation and every stored value is unchanged', async () => {
     const f = await load()
     const written = await storedState(f)
     expect(written).toMatchObject({
@@ -277,6 +281,7 @@ describe('the upgrade batch from simplex-mainnet-v2.2', () => {
       controller: {
         beneficiary: getAddress(guardian.address),
         publicSalesOpen: true,
+        commitments: f.committedAt,
         balance: PRICE,
       },
       sponsor: { registrarAllowance: ALLOWANCE - PRICE, nonces: 1n },
@@ -331,6 +336,17 @@ describe('the upgrade batch from simplex-mainnet-v2.2', () => {
       ).toBe(5n)
     })
 
+    it('the name committed before the batch is registered on the payable path', async () => {
+      const f = await upgraded()
+      await f.controller.write.register([PENDING], {
+        account: alice,
+        value: PRICE,
+      })
+      expect(
+        await f.baseRegistrar.read.ownerOf([BigInt(labelhash(PENDING.label))]),
+      ).toBe(getAddress(alice.address))
+    })
+
     it('withdraw(amount) called by the owner or the guardian sends the amount to the guardian, and reverts for any other caller', async () => {
       const f = await upgraded()
       await expect(
@@ -338,10 +354,19 @@ describe('the upgrade batch from simplex-mainnet-v2.2', () => {
       ).toBeRevertedWithCustomError('NotOwnerOrBeneficiary')
       const before = await balanceOf(guardian.address)
       await f.controller.write.withdraw([YEAR_PRICE_USD], { account: admin })
-      expect((await balanceOf(guardian.address)) - before).toBe(YEAR_PRICE_USD)
-      await f.controller.write.withdraw([YEAR_PRICE_USD], {
-        account: guardian,
-      })
+      const afterOwner = await balanceOf(guardian.address)
+      expect(afterOwner - before).toBe(YEAR_PRICE_USD)
+      const { gasUsed, effectiveGasPrice } =
+        await publicClient.getTransactionReceipt({
+          hash: await f.controller.write.withdraw([YEAR_PRICE_USD], {
+            account: guardian,
+          }),
+        })
+      expect(
+        (await balanceOf(guardian.address)) -
+          afterOwner +
+          gasUsed * effectiveGasPrice,
+      ).toBe(YEAR_PRICE_USD)
       expect(await balanceOf(f.controller.address)).toBe(0n)
     })
 
